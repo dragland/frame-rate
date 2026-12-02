@@ -1,5 +1,5 @@
 # 🎞️ Frame Rate
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-Now%20Showing-4CAF50?style=for-the-badge&logoColor=white)](https://frame-rate.onrender.com)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Now%20Showing-4CAF50?style=for-the-badge&logoColor=white)](https://framerate.davy.computer)
 
 Movie night voting app with group session ranked choice
 <div align="center">
