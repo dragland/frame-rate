@@ -32,8 +32,8 @@ export const formatRuntime = (minutes: number | undefined): string | null => {
   return `${minutes}m`;
 };
 
-export const searchMovies = async (query: string, page = 1): Promise<SearchResponse> => {
-  const response = await fetch(`/api/search?q=${encodeURIComponent(query)}&page=${page}`);
+export const searchMovies = async (query: string, page = 1, signal?: AbortSignal): Promise<SearchResponse> => {
+  const response = await fetch(`/api/search?q=${encodeURIComponent(query)}&page=${page}`, { signal });
   if (!response.ok) {
     throw new Error('Search request failed');
   }
@@ -46,7 +46,7 @@ export const getMovieDetails = async (movieId: number): Promise<Movie | null> =>
     if (!response.ok) {
       return null;
     }
-    return response.json();
+    return await response.json();
   } catch (error) {
     console.error(`Failed to fetch details for movie ${movieId}:`, error);
     return null;

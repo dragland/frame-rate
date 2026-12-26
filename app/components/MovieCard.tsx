@@ -62,13 +62,12 @@ export default function MovieCard({ movie, onAdd, onRemove, isInList, isExpanded
           <h3 className="font-bold text-lg text-white line-clamp-2 mb-1">
             {movie.title}
           </h3>
-          {(year || movie.runtime || movie.director) && (
-            <div className="text-xs text-gray-500 dark:text-gray-400 space-x-2">
-              {year && <span>{year}</span>}
-              {movie.runtime && <span>• {formatRuntime(movie.runtime)}</span>}
-              {movie.director && <span>• {movie.director}</span>}
-            </div>
-          )}
+          {/* The min-heights here and below keep the Nominate button still while details load */}
+          <div className="text-xs text-gray-500 dark:text-gray-400 space-x-2 truncate min-h-4" title={movie.director}>
+            {year && <span>{year}</span>}
+            {movie.runtime && <span>• {formatRuntime(movie.runtime)}</span>}
+            {movie.director && <span>• {movie.director}</span>}
+          </div>
         </div>
 
         <button
@@ -99,16 +98,18 @@ export default function MovieCard({ movie, onAdd, onRemove, isInList, isExpanded
           )}
         </div>
 
-        {movie.letterboxdRating && (
-          <a
-            href={movie.letterboxdRating.filmUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="block bg-blue-600 text-white py-2 px-4 rounded text-sm hover:bg-blue-700 transition-colors text-center"
-          >
-            Letterboxd
-          </a>
-        )}
+        <div className="min-h-9">
+          {movie.letterboxdRating && (
+            <a
+              href={movie.letterboxdRating.filmUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block bg-blue-600 text-white py-2 px-4 rounded text-sm hover:bg-blue-700 transition-colors text-center"
+            >
+              Letterboxd
+            </a>
+          )}
+        </div>
       </div>
     </div>
   );

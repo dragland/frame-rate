@@ -39,11 +39,16 @@ export const MOVIE_CONFIG = {
 
 /**
  * Cache Configuration
- * All caches expire after 6 hours (one movie night session)
  */
 export const CACHE_CONFIG = {
   /** Cache TTL in seconds (6 hours - one movie night session) */
   TTL: 6 * 60 * 60,
+
+  /** Letterboxd slugs for a TMDB movie (30 days - film URLs rarely change) */
+  SLUG_TTL: 30 * 24 * 60 * 60,
+
+  /** Films with no working Letterboxd link on Wikidata (1 day - volunteers add links) */
+  SLUG_MISS_TTL: 24 * 60 * 60,
 } as const;
 
 /**
@@ -56,6 +61,6 @@ export const API_CONFIG = {
   /** TMDB image base URL */
   TMDB_IMAGE_BASE_URL: 'https://image.tmdb.org/t/p',
 
-  /** Letterboxd base URL */
-  LETTERBOXD_BASE_URL: 'https://letterboxd.com',
+  /** Wikidata query service v2 (v1, query.wikidata.org, is guaranteed only through June 2027) */
+  WIKIDATA_SPARQL_URL: 'https://query-next.wikidata.org/sparql',
 } as const;

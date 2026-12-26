@@ -1,3 +1,5 @@
+import { getLetterboxdSlugs, rejectLetterboxdSlugs } from './wikidata-server';
+
 export interface LetterboxdRatingData {
   rating: number;
   ratingText: string;
@@ -23,63 +25,22 @@ function isCloudflareChallenge(html: string): boolean {
   return html.includes('challenges.cloudflare.com') || html.includes('<title>Just a moment...</title>');
 }
 
-function decodeHtmlEntities(value: string): string {
-  return value
-    .replace(/&quot;/g, '"')
-    .replace(/&#34;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>');
-}
-
 export function extractLetterboxdRating(html: string): Pick<LetterboxdRatingData, 'rating' | 'ratingText'> | null {
-  const twitterMetaMatch = html.match(/<meta\s+name=["']twitter:data2["']\s+content=["']([^"']+)["'][^>]*>/i)
-    ?? html.match(/<meta\s+content=["']([^"']+)["']\s+name=["']twitter:data2["'][^>]*>/i);
+  const rating = (
+    html.match(/<meta\s+name=["']twitter:data2["']\s+content=["'](\d+(?:\.\d+)?)\s+out of 5["']/i)
+    ?? html.match(/<meta\s+content=["'](\d+(?:\.\d+)?)\s+out of 5["']\s+name=["']twitter:data2["']/i)
+    ?? html.match(/"aggregateRating"\s*:\s*\{[^}]*"ratingValue"\s*:\s*(\d+(?:\.\d+)?)/i)
+  )?.[1];
 
-  if (twitterMetaMatch?.[1]) {
-    const ratingText = decodeHtmlEntities(twitterMetaMatch[1]).trim();
-    const ratingMatch = ratingText.match(/^(\d+(?:\.\d+)?)\s+out of 5$/i);
-
-    if (ratingMatch) {
-      return {
-        rating: Number.parseFloat(ratingMatch[1]),
-        ratingText,
-      };
-    }
-  }
-
-  const jsonLdRatingMatch = html.match(/"aggregateRating"\s*:\s*\{[^}]*"ratingValue"\s*:\s*(\d+(?:\.\d+)?)/i)
-    ?? html.match(/"ratingValue"\s*:\s*(\d+(?:\.\d+)?)[^}]*"@type"\s*:\s*"aggregateRating"/i);
-
-  if (jsonLdRatingMatch?.[1]) {
-    const rating = Number.parseFloat(jsonLdRatingMatch[1]);
-    return {
-      rating,
-      ratingText: `${rating} out of 5`,
-    };
-  }
-
-  return null;
+  return rating ? { rating: Number.parseFloat(rating), ratingText: `${rating} out of 5` } : null;
 }
 
+/**
+ * The film's current URL. Wikidata can hold an old slug that Letterboxd
+ * redirects, but watchlists list the current one.
+ */
 export function extractLetterboxdFilmUrl(html: string, fallbackUrl: string): string {
-  const urlMatch = html.match(/<link\s+rel=["']canonical["']\s+href=["']([^"']+)["'][^>]*>/i)
-    ?? html.match(/<meta\s+property=["']og:url["']\s+content=["']([^"']+)["'][^>]*>/i)
-    ?? html.match(/<meta\s+content=["']([^"']+)["']\s+property=["']og:url["'][^>]*>/i);
-
-  if (!urlMatch?.[1]) {
-    return fallbackUrl;
-  }
-
-  const filmUrl = decodeHtmlEntities(urlMatch[1]).trim();
-
-  if (filmUrl.startsWith('/')) {
-    return `${LETTERBOXD_BASE_URL}${filmUrl}`;
-  }
-
-  return filmUrl;
+  return html.match(/<meta\s+property="og:url"\s+content="(https:\/\/letterboxd\.com\/film\/[^"/]+\/?)"/i)?.[1] ?? fallbackUrl;
 }
 
 export type LetterboxdPage = { html: string; url: string };
@@ -162,7 +123,7 @@ async function fetchProxiedLetterboxdHtml(path: string): Promise<LetterboxdFetch
 
 /**
  * Fetch a Letterboxd page: direct first, Jina Reader proxy when Cloudflare
- * blocks us. Shared by the rating and profile scrapers.
+ * blocks us.
  */
 export async function fetchLetterboxdHtml(path: string): Promise<LetterboxdFetchResult> {
   const direct = await fetchDirectLetterboxdHtml(path);
@@ -173,22 +134,59 @@ export async function fetchLetterboxdHtml(path: string): Promise<LetterboxdFetch
   return fetchProxiedLetterboxdHtml(path);
 }
 
-export async function fetchLetterboxdRating(tmdbId: string): Promise<LetterboxdRatingData | null> {
-  const htmlResult = await fetchLetterboxdHtml(`/tmdb/${tmdbId}/`);
+/** Null for TV entries, because TMDB reuses the same numbers for movies and TV. */
+function extractTmdbMovieId(html: string): string | null {
+  const tag = html.match(/<body\b[^>]*>/i)?.[0];
+  if (!tag || !/\bdata-tmdb-type=["']movie["']/i.test(tag)) {
+    return null;
+  }
+  return tag.match(/\bdata-tmdb-id=["'](\d+)["']/i)?.[1] ?? null;
+}
 
-  if (!htmlResult || htmlResult === 'not-found') {
+/**
+ * Finds the film page through Wikidata because Cloudflare blocks Letterboxd's
+ * /tmdb/<id>/ redirect. Callers can cache 'unrated', which means the right page
+ * shows no average. They must not cache null, which means no page was confirmed.
+ */
+export async function fetchLetterboxdRating(tmdbId: string): Promise<LetterboxdRatingData | 'unrated' | null> {
+  const slugs = await getLetterboxdSlugs(tmdbId);
+
+  if (!slugs || slugs.length === 0) {
     return null;
   }
 
-  const rating = extractLetterboxdRating(htmlResult.html);
+  for (const slug of slugs) {
+    const page = await fetchLetterboxdHtml(`/film/${slug}/`);
 
-  if (!rating) {
-    return null;
+    if (page === 'not-found') {
+      console.warn(`Letterboxd has no page at /film/${slug}/ (TMDB ${tmdbId})`);
+      continue;
+    }
+
+    // A block or challenge page doesn't prove the slug wrong
+    if (page === null || !/<body\b[^>]*\bdata-tmdb-type=/i.test(page.html)) {
+      console.warn(`Letterboxd blocked or unreadable at /film/${slug}/ (TMDB ${tmdbId})`);
+      return null;
+    }
+
+    const pageTmdbId = extractTmdbMovieId(page.html);
+    if (pageTmdbId !== tmdbId) {
+      console.warn(`Letterboxd /film/${slug}/ declares TMDB movie ${pageTmdbId ?? 'none'}, expected ${tmdbId}`);
+      continue;
+    }
+
+    const rating = extractLetterboxdRating(page.html);
+    if (!rating) {
+      return 'unrated';
+    }
+
+    return {
+      ...rating,
+      filmUrl: extractLetterboxdFilmUrl(page.html, page.url),
+      tmdbId: Number.parseInt(tmdbId, 10),
+    };
   }
 
-  return {
-    ...rating,
-    filmUrl: extractLetterboxdFilmUrl(htmlResult.html, htmlResult.url),
-    tmdbId: Number.parseInt(tmdbId, 10),
-  };
+  await rejectLetterboxdSlugs(tmdbId);
+  return null;
 }

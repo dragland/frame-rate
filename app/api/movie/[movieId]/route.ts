@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import getRedisClient from '@/lib/redis';
+import { readCache, writeCache } from '@/lib/cache';
 import { API_CONFIG, CACHE_CONFIG } from '@/lib/constants';
 import { isPositiveInteger } from '@/lib/validation';
 
@@ -34,14 +34,12 @@ export async function GET(
     return NextResponse.json({ error: 'TMDB API key not configured' }, { status: 500 });
   }
 
-  const redis = getRedisClient();
   const cacheKey = `tmdb:movie:${parsedMovieId}`;
 
   try {
-    // Check cache first
-    const cached = await redis.get(cacheKey);
+    const cached = await readCache<TMDBMovieDetails>(cacheKey);
     if (cached) {
-      return NextResponse.json(JSON.parse(cached));
+      return NextResponse.json(cached);
     }
 
     const response = await fetch(
@@ -54,23 +52,16 @@ export async function GET(
 
     const data: TMDBMovieDetails = await response.json();
 
-    // Extract director from credits
     const director = data.credits?.crew?.find(
       (person: TMDBPerson) => person.job === 'Director'
     )?.name;
 
-    // Prepare response data
     const movieData = {
       ...data,
       director
     };
 
-    // Cache the result for 6 hours
-    await redis.setex(
-      cacheKey,
-      CACHE_CONFIG.TTL,
-      JSON.stringify(movieData)
-    );
+    await writeCache(cacheKey, CACHE_CONFIG.TTL, movieData);
 
     return NextResponse.json(movieData);
   } catch (error) {
