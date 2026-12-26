@@ -47,7 +47,7 @@ export const CACHE_CONFIG = {
   /** TMDB → Letterboxd slug mapping (30 days - film URLs rarely change) */
   SLUG_TTL: 30 * 24 * 60 * 60,
 
-  /** Films with no Letterboxd link on Wikidata yet (1 day - links get added) */
+  /** Films with no working Letterboxd link on Wikidata (1 day - links get added) */
   SLUG_MISS_TTL: 24 * 60 * 60,
 } as const;
 
@@ -64,6 +64,6 @@ export const API_CONFIG = {
   /** Letterboxd base URL */
   LETTERBOXD_BASE_URL: 'https://letterboxd.com',
 
-  /** Wikidata query service */
-  WIKIDATA_SPARQL_URL: 'https://query.wikidata.org/sparql',
+  /** Wikidata query service v2 (v1, query.wikidata.org, shuts down after June 2027) */
+  WIKIDATA_SPARQL_URL: 'https://query-next.wikidata.org/sparql',
 } as const;

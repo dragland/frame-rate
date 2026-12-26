@@ -5,27 +5,47 @@ import {
   extractTmdbMovieId,
   fetchLetterboxdRating,
 } from './letterboxd-rating-server';
-import { forgetLetterboxdSlugs, getLetterboxdSlugs } from './wikidata-server';
 
-vi.mock('./wikidata-server', () => ({
-  getLetterboxdSlugs: vi.fn(),
-  forgetLetterboxdSlugs: vi.fn(),
+const redisStore = vi.hoisted(() => new Map<string, string>());
+vi.mock('./redis', () => ({
+  default: () => ({
+    get: async (key: string) => redisStore.get(key) ?? null,
+    setex: async (key: string, _ttl: number, value: string) => { redisStore.set(key, value); },
+  }),
 }));
 
-const mockGetSlugs = vi.mocked(getLetterboxdSlugs);
-const mockForgetSlugs = vi.mocked(forgetLetterboxdSlugs);
-
-const filmPage = (tmdbId: number, slug: string, rating?: string) => [
-  `<link rel="canonical" href="https://letterboxd.com/film/${slug}/">`,
+// Attribute shapes lifted from a real film page (Dec 2026 markup)
+const filmPage = (tmdbId: number, slug: string, rating?: string, type = 'movie') => [
+  `<meta property="og:url" content="https://letterboxd.com/film/${slug}/">`,
   rating ? `<meta name="twitter:data2" content="${rating} out of 5">` : '',
-  `<body class="film backdropped" data-type="film" data-tmdb-type="movie" data-tmdb-id="${tmdbId}">`,
+  `<body class="film backdropped" data-type="film" data-tmdb-type="${type}" data-tmdb-id="${tmdbId}">`,
 ].join('');
 
-const ok = (html: string) => new Response(html, { status: 200 });
+const CHALLENGE = '<title>Just a moment...</title>';
+const JINA = 'https://r.jina.ai/';
+const film = (slug: string) => `https://letterboxd.com/film/${slug}/`;
+
+/** Fake network: Wikidata answers with `slugs`, everything else from `pages` (missing = 404). */
+const stubNetwork = (slugs: string[] | 'down', pages: Record<string, string> = {}) => {
+  const requested: string[] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input);
+    if (new URL(url).hostname.endsWith('wikidata.org')) {
+      requested.push('wikidata');
+      return slugs === 'down'
+        ? new Response('', { status: 503 })
+        : Response.json({ results: { bindings: slugs.map(value => ({ slug: { value } })) } });
+    }
+    requested.push(url);
+    return url in pages ? new Response(pages[url]) : new Response('', { status: 404 });
+  });
+  return requested;
+};
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  redisStore.clear();
   vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'info').mockImplementation(() => {});
 });
 
 afterEach(() => {
@@ -101,8 +121,7 @@ describe('letterboxd-rating-server', () => {
 
   describe('fetchLetterboxdRating', () => {
     it('reads the rating from the film page Wikidata points to', async () => {
-      mockGetSlugs.mockResolvedValue(['heat-1995']);
-      const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(ok(filmPage(949, 'heat-1995', '4.33')));
+      stubNetwork(['heat-1995'], { [film('heat-1995')]: filmPage(949, 'heat-1995', '4.33') });
 
       await expect(fetchLetterboxdRating('949')).resolves.toEqual({
         rating: 4.33,
@@ -110,74 +129,70 @@ describe('letterboxd-rating-server', () => {
         filmUrl: 'https://letterboxd.com/film/heat-1995/',
         tmdbId: 949,
       });
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(fetchMock.mock.calls[0][0]).toBe('https://letterboxd.com/film/heat-1995/');
     });
 
-    it('falls back to the reader proxy when direct Letterboxd fetching fails', async () => {
-      mockGetSlugs.mockResolvedValue(['fight-club']);
-      const fetchMock = vi.spyOn(globalThis, 'fetch')
-        .mockRejectedValueOnce(new Error('blocked'))
-        .mockResolvedValueOnce(ok(filmPage(550, 'fight-club', '4.27')));
+    it('falls back to the reader proxy, and links the current slug when Wikidata has an old one', async () => {
+      stubNetwork(['film:358698'], {
+        [film('film:358698')]: CHALLENGE,
+        [JINA + film('film:358698')]: filmPage(76115, 'goodbye-mama-2011', '3.1'),
+      });
 
-      await expect(fetchLetterboxdRating('550')).resolves.toMatchObject({ rating: 4.27, tmdbId: 550 });
-      expect(fetchMock.mock.calls[1][0]).toBe('https://r.jina.ai/https://letterboxd.com/film/fight-club/');
-    });
-
-    it.each([
-      ['Wikidata has no link', []],
-      ['Wikidata is down', null],
-    ])('makes no Letterboxd request when %s', async (_, slugs) => {
-      mockGetSlugs.mockResolvedValue(slugs);
-      const fetchMock = vi.spyOn(globalThis, 'fetch');
-
-      await expect(fetchLetterboxdRating('1698863')).resolves.toBeNull();
-      expect(fetchMock).not.toHaveBeenCalled();
-    });
-
-    it('never returns a rating from a different film, and drops the bad mapping', async () => {
-      mockGetSlugs.mockResolvedValue(['heat']);
-      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(ok(filmPage(42023, 'heat', '3.03')));
-
-      await expect(fetchLetterboxdRating('949')).resolves.toBeNull();
-      expect(mockForgetSlugs).toHaveBeenCalledWith('949');
-    });
-
-    it('drops the mapping when the film page no longer exists', async () => {
-      mockGetSlugs.mockResolvedValue(['renamed']);
-      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('', { status: 404 }));
-
-      await expect(fetchLetterboxdRating('949')).resolves.toBeNull();
-      expect(mockForgetSlugs).toHaveBeenCalledWith('949');
+      await expect(fetchLetterboxdRating('76115')).resolves.toMatchObject({
+        rating: 3.1,
+        filmUrl: 'https://letterboxd.com/film/goodbye-mama-2011/',
+      });
     });
 
     it('tries each slug until one declares the right ID', async () => {
-      mockGetSlugs.mockResolvedValue(['heat', 'heat-1995']);
-      vi.spyOn(globalThis, 'fetch')
-        .mockResolvedValueOnce(ok(filmPage(42023, 'heat', '3.03')))
-        .mockResolvedValueOnce(ok(filmPage(949, 'heat-1995', '4.33')));
+      stubNetwork(['gone', 'heat', 'heat-1995'], {
+        [film('heat')]: filmPage(42023, 'heat', '3.03'),
+        [film('heat-1995')]: filmPage(949, 'heat-1995', '4.33'),
+      });
 
       await expect(fetchLetterboxdRating('949')).resolves.toMatchObject({ rating: 4.33 });
-      expect(mockForgetSlugs).not.toHaveBeenCalled();
     });
 
-    it('keeps the mapping when Letterboxd blocks us', async () => {
-      mockGetSlugs.mockResolvedValue(['heat-1995']);
-      const challenge = '<title>Just a moment...</title>';
-      vi.spyOn(globalThis, 'fetch')
-        .mockResolvedValueOnce(new Response(challenge, { status: 403 }))
-        .mockResolvedValueOnce(ok(challenge));
+    it.each([
+      ['a different film', { [film('heat')]: filmPage(42023, 'heat', '3.03') }],
+      ['a TV entry sharing the ID', { [film('heat')]: filmPage(949, 'heat', '3.03', 'tv') }],
+      ['a missing page', {}],
+    ])('returns no rating for %s, and stops asking for a while', async (_, pages) => {
+      const requested = stubNetwork(['heat'], pages);
 
       await expect(fetchLetterboxdRating('949')).resolves.toBeNull();
-      expect(mockForgetSlugs).not.toHaveBeenCalled();
+      expect(requested).toEqual(['wikidata', film('heat')]);
+
+      await expect(fetchLetterboxdRating('949')).resolves.toBeNull();
+      expect(requested).toHaveLength(2);
     });
 
-    it('keeps the mapping when the right film has no average yet', async () => {
-      mockGetSlugs.mockResolvedValue(['unreleased']);
-      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(ok(filmPage(949, 'unreleased')));
+    it.each([
+      ['a Cloudflare challenge', CHALLENGE],
+      ['an unrecognised page', '<title>Attention Required</title><body>'],
+    ])('recovers without asking Wikidata again after %s', async (_, blockedPage) => {
+      stubNetwork(['heat-1995'], {
+        [film('heat-1995')]: blockedPage,
+        [JINA + film('heat-1995')]: blockedPage,
+      });
+      await expect(fetchLetterboxdRating('949')).resolves.toBeNull();
+
+      const requested = stubNetwork('down', { [film('heat-1995')]: filmPage(949, 'heat-1995', '4.33') });
+      await expect(fetchLetterboxdRating('949')).resolves.toMatchObject({ rating: 4.33 });
+      expect(requested).toEqual([film('heat-1995')]);
+    });
+
+    it('recovers as soon as Wikidata does', async () => {
+      stubNetwork('down');
+      await expect(fetchLetterboxdRating('949')).resolves.toBeNull();
+
+      stubNetwork(['heat-1995'], { [film('heat-1995')]: filmPage(949, 'heat-1995', '4.33') });
+      await expect(fetchLetterboxdRating('949')).resolves.toMatchObject({ rating: 4.33 });
+    });
+
+    it('returns no rating when the right film has no average yet', async () => {
+      stubNetwork(['unreleased'], { [film('unreleased')]: filmPage(949, 'unreleased') });
 
       await expect(fetchLetterboxdRating('949')).resolves.toBeNull();
-      expect(mockForgetSlugs).not.toHaveBeenCalled();
     });
   });
 });

@@ -5,6 +5,10 @@ import { API_CONFIG, CACHE_CONFIG } from './constants';
 // mostly kebab-case, but `sx_tape` and `film:358698` are real ones.
 const SLUG_PATTERN = /^[a-z0-9_:-]+$/i;
 
+// No film has more than 5 today; a vandalised entry shouldn't cost us hundreds
+// of Letterboxd requests.
+const MAX_SLUGS = 5;
+
 const slugCacheKey = (tmdbId: string) => `letterboxd:slugs:${tmdbId}`;
 
 interface SparqlResponse {
@@ -33,7 +37,8 @@ async function queryWikidata(tmdbId: string): Promise<string[] | null> {
     const data: SparqlResponse = await response.json();
     return data.results.bindings
       .map(binding => binding.slug.value)
-      .filter(slug => SLUG_PATTERN.test(slug));
+      .filter(slug => SLUG_PATTERN.test(slug))
+      .slice(0, MAX_SLUGS);
   } catch (error) {
     console.warn(`Wikidata lookup failed for TMDB ${tmdbId}:`, error);
     return null;
@@ -59,7 +64,7 @@ export async function getLetterboxdSlugs(tmdbId: string): Promise<string[] | nul
   }
 
   if (slugs.length === 0) {
-    console.info(`No Letterboxd link on Wikidata for TMDB ${tmdbId}`);
+    console.info(`No usable Letterboxd link on Wikidata for TMDB ${tmdbId}`);
   }
 
   await redis.setex(
@@ -70,6 +75,7 @@ export async function getLetterboxdSlugs(tmdbId: string): Promise<string[] | nul
   return slugs;
 }
 
-export async function forgetLetterboxdSlugs(tmdbId: string): Promise<void> {
-  await getRedisClient().del(slugCacheKey(tmdbId));
+/** Treat a film as unlinked until the short miss TTL expires. */
+export async function rejectLetterboxdSlugs(tmdbId: string): Promise<void> {
+  await getRedisClient().setex(slugCacheKey(tmdbId), CACHE_CONFIG.SLUG_MISS_TTL, '[]');
 }

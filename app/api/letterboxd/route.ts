@@ -9,8 +9,9 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const tmdbId = searchParams.get('tmdbId');
 
-  if (!tmdbId || !/^\d+$/.test(tmdbId)) {
-    return NextResponse.json({ error: 'tmdbId parameter is required and must be numeric' }, { status: 400 });
+  // Bounded because every distinct ID can leave a key in the sessions' Redis
+  if (!tmdbId || !/^[1-9]\d{0,9}$/.test(tmdbId)) {
+    return NextResponse.json({ error: 'tmdbId parameter is required and must be a positive integer' }, { status: 400 });
   }
 
   const redis = getRedisClient();

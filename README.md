@@ -80,5 +80,5 @@ lib/
 - **Styling**: Tailwind CSS  
 - **PWA**: Installable (manifest, iOS/Android home-screen icons)
 - **Session Storage**: Redis (prod) / In-memory (dev)
-- **APIs**: TMDB + Letterboxd scraping
+- **APIs**: TMDB + Wikidata (TMDB → Letterboxd mapping) + Letterboxd scraping
 - **Deployment**: Render (or any Node.js host)

@@ -1,4 +1,4 @@
-import { forgetLetterboxdSlugs, getLetterboxdSlugs } from './wikidata-server';
+import { getLetterboxdSlugs, rejectLetterboxdSlugs } from './wikidata-server';
 
 export interface LetterboxdRatingData {
   rating: number;
@@ -199,20 +199,18 @@ export async function fetchLetterboxdRating(tmdbId: string): Promise<LetterboxdR
     return null;
   }
 
-  let blocked = false;
-
   for (const slug of slugs) {
     const page = await fetchLetterboxdHtml(`/film/${slug}/`);
-
-    if (page === null) {
-      console.warn(`Letterboxd blocked or unreachable for /film/${slug}/ (TMDB ${tmdbId})`);
-      blocked = true;
-      continue;
-    }
 
     if (page === 'not-found') {
       console.warn(`Letterboxd has no page at /film/${slug}/ (TMDB ${tmdbId})`);
       continue;
+    }
+
+    // Not a film page at all: says nothing about the mapping, so keep it
+    if (page === null || !page.html.includes('data-tmdb-type=')) {
+      console.warn(`Letterboxd blocked or unreadable at /film/${slug}/ (TMDB ${tmdbId})`);
+      return null;
     }
 
     const pageTmdbId = extractTmdbMovieId(page.html);
@@ -221,23 +219,15 @@ export async function fetchLetterboxdRating(tmdbId: string): Promise<LetterboxdR
       continue;
     }
 
+    // Null when the page shows no average (e.g. too few ratings)
     const rating = extractLetterboxdRating(page.html);
-    if (!rating) {
-      // Right film, but too few ratings for Letterboxd to publish an average
-      return null;
-    }
-
-    return {
+    return rating && {
       ...rating,
       filmUrl: extractLetterboxdFilmUrl(page.html, page.url),
       tmdbId: Number.parseInt(tmdbId, 10),
     };
   }
 
-  // Every slug led somewhere wrong, so ask Wikidata again next time. A block
-  // says nothing about the mapping, so keep it.
-  if (!blocked) {
-    await forgetLetterboxdSlugs(tmdbId);
-  }
+  await rejectLetterboxdSlugs(tmdbId);
   return null;
 }
