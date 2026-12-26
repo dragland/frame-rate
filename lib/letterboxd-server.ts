@@ -3,7 +3,7 @@
  * This file contains server-side only functions for Letterboxd integration
  */
 
-import getRedisClient from './redis';
+import { readCache, writeCache } from './cache';
 import { CACHE_CONFIG } from './constants';
 import { fetchLetterboxdHtml } from './letterboxd-rating-server';
 
@@ -137,15 +137,13 @@ export async function validateLetterboxdProfile(username: string): Promise<Lette
   }
 
   const cleanUsername = username.trim().toLowerCase();
-  const redis = getRedisClient();
   // v2: v1 cached Cloudflare blocks as exists:false
   const cacheKey = `letterboxd:profile:v2:${cleanUsername}`;
 
   try {
-    // Check cache first
-    const cached = await redis.get(cacheKey);
+    const cached = await readCache<LetterboxdProfile>(cacheKey);
     if (cached) {
-      return JSON.parse(cached);
+      return cached;
     }
 
     const result = await fetchLetterboxdHtml(`/${cleanUsername}/`)
@@ -176,12 +174,7 @@ export async function validateLetterboxdProfile(username: string): Promise<Lette
           exists: true
         };
 
-    // Cache the result for 6 hours
-    await redis.setex(
-      cacheKey,
-      CACHE_CONFIG.TTL,
-      JSON.stringify(profile)
-    );
+    await writeCache(cacheKey, CACHE_CONFIG.TTL, profile);
 
     return profile;
   } catch (error) {

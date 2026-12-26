@@ -15,7 +15,7 @@ export const getLetterboxdRating = async (tmdbId: number): Promise<LetterboxdRat
       return null;
     }
 
-    return response.json();
+    return await response.json();
   } catch (error) {
     return null;
   }

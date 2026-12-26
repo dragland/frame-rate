@@ -25,45 +25,14 @@ function isCloudflareChallenge(html: string): boolean {
   return html.includes('challenges.cloudflare.com') || html.includes('<title>Just a moment...</title>');
 }
 
-function decodeHtmlEntities(value: string): string {
-  return value
-    .replace(/&quot;/g, '"')
-    .replace(/&#34;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>');
-}
-
 export function extractLetterboxdRating(html: string): Pick<LetterboxdRatingData, 'rating' | 'ratingText'> | null {
-  const twitterMetaMatch = html.match(/<meta\s+name=["']twitter:data2["']\s+content=["']([^"']+)["'][^>]*>/i)
-    ?? html.match(/<meta\s+content=["']([^"']+)["']\s+name=["']twitter:data2["'][^>]*>/i);
+  const rating = (
+    html.match(/<meta\s+name=["']twitter:data2["']\s+content=["'](\d+(?:\.\d+)?)\s+out of 5["']/i)
+    ?? html.match(/<meta\s+content=["'](\d+(?:\.\d+)?)\s+out of 5["']\s+name=["']twitter:data2["']/i)
+    ?? html.match(/"aggregateRating"\s*:\s*\{[^}]*"ratingValue"\s*:\s*(\d+(?:\.\d+)?)/i)
+  )?.[1];
 
-  if (twitterMetaMatch?.[1]) {
-    const ratingText = decodeHtmlEntities(twitterMetaMatch[1]).trim();
-    const ratingMatch = ratingText.match(/^(\d+(?:\.\d+)?)\s+out of 5$/i);
-
-    if (ratingMatch) {
-      return {
-        rating: Number.parseFloat(ratingMatch[1]),
-        ratingText,
-      };
-    }
-  }
-
-  const jsonLdRatingMatch = html.match(/"aggregateRating"\s*:\s*\{[^}]*"ratingValue"\s*:\s*(\d+(?:\.\d+)?)/i)
-    ?? html.match(/"ratingValue"\s*:\s*(\d+(?:\.\d+)?)[^}]*"@type"\s*:\s*"aggregateRating"/i);
-
-  if (jsonLdRatingMatch?.[1]) {
-    const rating = Number.parseFloat(jsonLdRatingMatch[1]);
-    return {
-      rating,
-      ratingText: `${rating} out of 5`,
-    };
-  }
-
-  return null;
+  return rating ? { rating: Number.parseFloat(rating), ratingText: `${rating} out of 5` } : null;
 }
 
 /**
@@ -154,7 +123,7 @@ async function fetchProxiedLetterboxdHtml(path: string): Promise<LetterboxdFetch
 
 /**
  * Fetch a Letterboxd page: direct first, Jina Reader proxy when Cloudflare
- * blocks us. Shared by the rating and profile scrapers.
+ * blocks us.
  */
 export async function fetchLetterboxdHtml(path: string): Promise<LetterboxdFetchResult> {
   const direct = await fetchDirectLetterboxdHtml(path);
@@ -166,7 +135,7 @@ export async function fetchLetterboxdHtml(path: string): Promise<LetterboxdFetch
 }
 
 /** Null for TV entries, because TMDB reuses the same numbers for movies and TV. */
-export function extractTmdbMovieId(html: string): string | null {
+function extractTmdbMovieId(html: string): string | null {
   const tag = html.match(/<body\b[^>]*>/i)?.[0];
   if (!tag || !/\bdata-tmdb-type=["']movie["']/i.test(tag)) {
     return null;
@@ -176,8 +145,8 @@ export function extractTmdbMovieId(html: string): string | null {
 
 /**
  * Finds the film page through Wikidata because Cloudflare blocks Letterboxd's
- * /tmdb/<id>/ redirect. Returns 'unrated' (cacheable) when the right page shows
- * no average, and null (not cacheable) when it found no page for this ID.
+ * /tmdb/<id>/ redirect. Callers can cache 'unrated', which means the right page
+ * shows no average. They must not cache null, which means no page was confirmed.
  */
 export async function fetchLetterboxdRating(tmdbId: string): Promise<LetterboxdRatingData | 'unrated' | null> {
   const slugs = await getLetterboxdSlugs(tmdbId);
@@ -195,7 +164,7 @@ export async function fetchLetterboxdRating(tmdbId: string): Promise<LetterboxdR
     }
 
     // A block or challenge page doesn't prove the slug wrong
-    if (page === null || !page.html.includes('data-tmdb-type=')) {
+    if (page === null || !/<body\b[^>]*\bdata-tmdb-type=/i.test(page.html)) {
       console.warn(`Letterboxd blocked or unreadable at /film/${slug}/ (TMDB ${tmdbId})`);
       return null;
     }

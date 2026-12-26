@@ -9,6 +9,9 @@ const SLUG_PATTERN = /^[a-z0-9_:-]+$/i;
 // Letterboxd requests.
 const MAX_SLUGS = 5;
 
+// Wikidata can ban clients that keep sending requests after a 429
+let pausedUntil = 0;
+
 const slugCacheKey = (tmdbId: string) => `letterboxd:slugs:${tmdbId}`;
 
 interface SparqlResponse {
@@ -16,6 +19,10 @@ interface SparqlResponse {
 }
 
 async function queryWikidata(tmdbId: string): Promise<string[] | null> {
+  if (Date.now() < pausedUntil) {
+    return null;
+  }
+
   // P4947 = TMDB movie ID, P6127 = Letterboxd film ID
   const query = `SELECT DISTINCT ?slug WHERE { ?film wdt:P4947 "${tmdbId}"; wdt:P6127 ?slug }`;
 
@@ -28,6 +35,11 @@ async function queryWikidata(tmdbId: string): Promise<string[] | null> {
       },
       signal: AbortSignal.timeout(5_000),
     });
+
+    if (response.status === 429) {
+      const retryAfterSeconds = Number(response.headers.get('Retry-After')) || 60;
+      pausedUntil = Date.now() + retryAfterSeconds * 1_000;
+    }
 
     if (!response.ok) {
       console.warn(`Wikidata lookup failed for TMDB ${tmdbId}: HTTP ${response.status}`);

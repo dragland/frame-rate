@@ -16,6 +16,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe('wikidata-server', () => {
@@ -43,7 +44,7 @@ describe('wikidata-server', () => {
   });
 
   it.each([
-    ['an HTTP error', () => Promise.resolve(new Response('', { status: 429 }))],
+    ['an HTTP error', () => Promise.resolve(new Response('', { status: 503 }))],
     ['a network error', () => Promise.reject(new Error('timeout'))],
     ['a malformed body', () => Promise.resolve(new Response('<html>'))],
   ])('returns null and caches nothing on %s', async (_, respond) => {
@@ -51,6 +52,21 @@ describe('wikidata-server', () => {
 
     await expect(getLetterboxdSlugs('949')).resolves.toBeNull();
     expect(redis.setex).not.toHaveBeenCalled();
+  });
+
+  it('stops asking until Retry-After has passed', async () => {
+    vi.useFakeTimers({ now: 0 });
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('', { status: 429, headers: { 'Retry-After': '30' } }))
+      .mockResolvedValueOnce(sparql('heat-1995'));
+
+    await expect(getLetterboxdSlugs('949')).resolves.toBeNull();
+    vi.setSystemTime(29_000);
+    await expect(getLetterboxdSlugs('949')).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(31_000);
+    await expect(getLetterboxdSlugs('949')).resolves.toEqual(['heat-1995']);
   });
 
   it('accepts real slug shapes and drops values that could alter the URL', async () => {

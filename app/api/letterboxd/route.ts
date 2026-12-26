@@ -16,23 +16,16 @@ export async function GET(request: NextRequest) {
 
   const cacheKey = `letterboxd:rating:${tmdbId}`;
 
-  try {
-    let rating = await readCache<LetterboxdRatingData | null>(cacheKey);
+  let rating = await readCache<LetterboxdRatingData | 'unrated'>(cacheKey);
 
-    if (rating === undefined) {
-      const result = await fetchLetterboxdRating(tmdbId);
-      rating = result === 'unrated' ? null : result;
-
-      if (result !== null) {
-        await writeCache(cacheKey, CACHE_CONFIG.TTL, rating);
-      }
+  if (!rating) {
+    rating = await fetchLetterboxdRating(tmdbId);
+    if (rating) {
+      await writeCache(cacheKey, CACHE_CONFIG.TTL, rating);
     }
-
-    return rating
-      ? NextResponse.json(rating)
-      : NextResponse.json({ error: 'Rating not found' }, { status: 404 });
-  } catch (error) {
-    console.error('Letterboxd scraping error:', error);
-    return NextResponse.json({ error: 'Scraping failed' }, { status: 500 });
   }
+
+  return rating && rating !== 'unrated'
+    ? NextResponse.json(rating)
+    : NextResponse.json({ error: 'Rating not found' }, { status: 404 });
 }

@@ -46,7 +46,7 @@ export const getMovieDetails = async (movieId: number): Promise<Movie | null> =>
     if (!response.ok) {
       return null;
     }
-    return response.json();
+    return await response.json();
   } catch (error) {
     console.error(`Failed to fetch details for movie ${movieId}:`, error);
     return null;

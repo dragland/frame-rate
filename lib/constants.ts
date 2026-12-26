@@ -61,6 +61,6 @@ export const API_CONFIG = {
   /** TMDB image base URL */
   TMDB_IMAGE_BASE_URL: 'https://image.tmdb.org/t/p',
 
-  /** Wikidata query service v2 (v1, query.wikidata.org, shuts down after June 2027) */
+  /** Wikidata query service v2 (v1, query.wikidata.org, is guaranteed only through June 2027) */
   WIKIDATA_SPARQL_URL: 'https://query-next.wikidata.org/sparql',
 } as const;

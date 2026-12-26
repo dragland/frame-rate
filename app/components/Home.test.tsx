@@ -15,13 +15,22 @@ const session = {
   participants: [{ username: 'davy', movies: [] }],
 } as unknown as Session;
 
+const dune = { ...heat, id: 438631, title: 'Dune' };
+const nominatedBy = (...movies: object[]) => ({ ...session, participants: [{ username: 'davy', movies }] }) as unknown as Session;
+
 let sendRating: () => void;
+let pushSession: (session: Session) => void;
 let savedMovies: Array<{ id: number; letterboxdRating?: unknown }>[];
 
 beforeEach(() => {
   savedMovies = [];
   nav.params = new URLSearchParams();
-  vi.stubGlobal('EventSource', class { addEventListener() {} close() {} });
+  vi.stubGlobal('EventSource', class {
+    onmessage?: (event: { data: string }) => void;
+    constructor() { pushSession = data => this.onmessage?.({ data: JSON.stringify(data) }); }
+    addEventListener() {}
+    close() {}
+  });
   vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
     if (url.startsWith('/api/search')) return Promise.resolve(Response.json({ results: [heat], total_pages: 1 }));
     if (url.startsWith('/api/movie/')) return Promise.resolve(Response.json({ runtime: 170, director: 'Michael Mann' }));
@@ -62,6 +71,67 @@ it('saves the rating of a film nominated before it arrived', async () => {
 
   await act(async () => sendRating());
   await waitFor(() => expect(savedMovies.at(-1)?.[0].letterboxdRating).toEqual(rating), { timeout: 3000 });
+});
+
+it('adds a missing rating to an earlier nomination', async () => {
+  await searchForHeat(nominatedBy({ ...heat, runtime: 170, director: 'Michael Mann' }), '− Cut');
+
+  await act(async () => sendRating());
+  await waitFor(() => expect(savedMovies.at(-1)?.[0].letterboxdRating).toEqual(rating), { timeout: 3000 });
+});
+
+it('keeps a rating when a later lookup fails', async () => {
+  await searchForHeat();
+  await act(async () => sendRating());
+  await screen.findByText(/⭐ 4\.3/);
+
+  const defaultFetch = vi.mocked(fetch).getMockImplementation()!;
+  const failedLookup = vi.fn(async () => new Response('{}', { status: 404 }));
+  vi.mocked(fetch).mockImplementation((url, init) =>
+    String(url).startsWith('/api/letterboxd?') ? failedLookup() : defaultFetch(url, init));
+  fireEvent.change(screen.getByLabelText('Search for movies'), { target: { value: 'heat 1995' } });
+  await waitFor(() => expect(failedLookup).toHaveBeenCalled());
+  await act(async () => {});
+
+  expect(screen.getByText(/⭐ 4\.3/)).toBeTruthy();
+});
+
+it('keeps an unsaved nomination when an older session update arrives', async () => {
+  fireEvent.click(await searchForHeat());
+  await act(async () => pushSession(session));
+
+  expect(screen.getByRole('button', { name: '− Cut' })).toBeTruthy();
+  await waitFor(() => expect(savedMovies.at(-1)?.map(({ id }) => id)).toEqual([949]), { timeout: 3000 });
+});
+
+it('adds a nomination to the list synced from another tab', async () => {
+  const nominate = await searchForHeat();
+  await act(async () => pushSession(nominatedBy(dune)));
+  fireEvent.click(nominate);
+
+  await waitFor(() => expect(savedMovies.at(-1)?.map(({ id }) => id)).toEqual([438631, 949]), { timeout: 3000 });
+});
+
+it('loads more films with their ratings, but not while the search is changing', async () => {
+  const films = Array.from({ length: 12 }, (_, i) => ({ ...heat, id: i + 1, title: `Film ${i + 1}` }));
+  const defaultFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (String(url).startsWith('/api/search')) return Response.json({ results: films, total_pages: 1 });
+    if (String(url).startsWith('/api/letterboxd?')) return Response.json(rating);
+    return defaultFetch(url, init);
+  });
+  render(<Home initialSessionData={session} initialUsername="davy" initialSessionCode="ABCD" />);
+  const input = screen.getByLabelText('Search for movies');
+  fireEvent.change(input, { target: { value: 'film' } });
+  await waitFor(() => expect(screen.getAllByText(/⭐ 4\.3/)).toHaveLength(5));
+
+  fireEvent.click(screen.getByRole('button', { name: /Load More/ }));
+  await waitFor(() => expect(screen.getAllByText(/⭐ 4\.3/)).toHaveLength(10));
+
+  fireEvent.change(input, { target: { value: 'films' } });
+  fireEvent.click(screen.getByRole('button', { name: /Load More/ }));
+  await act(async () => {});
+  expect(screen.queryByRole('heading', { name: 'Film 11' })).toBeNull();
 });
 
 it('leaves nominations alone once voting has started', async () => {

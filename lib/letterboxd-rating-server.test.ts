@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   extractLetterboxdFilmUrl,
   extractLetterboxdRating,
-  extractTmdbMovieId,
   fetchLetterboxdRating,
 } from './letterboxd-rating-server';
 
@@ -14,7 +13,7 @@ vi.mock('./redis', () => ({
   }),
 }));
 
-// Attribute shapes lifted from a real film page (Dec 2026 markup)
+// Attribute shapes lifted from a real film page
 const filmPage = (tmdbId: number, slug: string, rating?: string, type = 'movie') => [
   `<meta property="og:url" content="https://letterboxd.com/film/${slug}/">`,
   rating ? `<meta name="twitter:data2" content="${rating} out of 5">` : '',
@@ -102,21 +101,6 @@ describe('letterboxd-rating-server', () => {
     });
   });
 
-  describe('extractTmdbMovieId', () => {
-    it('reads the movie ID from the body tag', () => {
-      expect(extractTmdbMovieId(filmPage(949, 'heat-1995'))).toBe('949');
-    });
-
-    it('rejects TV entries, whose IDs can collide with movie IDs', () => {
-      expect(extractTmdbMovieId('<body data-tmdb-type="tv" data-tmdb-id="949">')).toBeNull();
-    });
-
-    it('returns null when the page declares no ID', () => {
-      expect(extractTmdbMovieId('<body class="film">')).toBeNull();
-      expect(extractTmdbMovieId('<body data-tmdb-type="movie" data-tmdb-id="">')).toBeNull();
-    });
-  });
-
   describe('fetchLetterboxdRating', () => {
     it('reads the rating from the film page Wikidata points to', async () => {
       stubNetwork(['heat-1995'], { [film('heat-1995')]: filmPage(949, 'heat-1995', '4.33') });
@@ -153,6 +137,7 @@ describe('letterboxd-rating-server', () => {
     it.each([
       ['a different film', { [film('heat')]: filmPage(42023, 'heat', '3.03') }],
       ['a TV entry sharing the ID', { [film('heat')]: filmPage(949, 'heat', '3.03', 'tv') }],
+      ['a page with no ID', { [film('heat')]: '<body data-tmdb-type="movie" data-tmdb-id="">' }],
       ['a missing page', {}],
     ])('returns no rating for %s, and stops asking for a while', async (_, pages) => {
       const requested = stubNetwork(['heat'], pages);

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { GET } from './route';
 import { fetchLetterboxdRating } from '@/lib/letterboxd-rating-server';
@@ -19,6 +19,10 @@ beforeEach(() => {
   redis.setex.mockImplementation(async (key: string, _ttl: number, value: string) => { store.set(key, value); });
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe('GET /api/letterboxd', () => {
   it.each([
     ['a rating', heat, 200],
@@ -29,6 +33,7 @@ describe('GET /api/letterboxd', () => {
     expect((await get('949')).status).toBe(status);
     expect((await get('949')).status).toBe(status);
     expect(mockFetchRating).toHaveBeenCalledTimes(1);
+    expect(redis.setex).toHaveBeenCalledWith('letterboxd:rating:949', 21_600, JSON.stringify(result));
   });
 
   it('retries when the last lookup got no answer', async () => {
@@ -44,6 +49,17 @@ describe('GET /api/letterboxd', () => {
     mockFetchRating.mockResolvedValue(heat);
 
     await expect((await get('949')).json()).resolves.toEqual(heat);
+  });
+
+  it('still answers when Redis hangs', async () => {
+    vi.useFakeTimers();
+    redis.get.mockReturnValue(new Promise(() => {}));
+    redis.setex.mockReturnValue(new Promise(() => {}));
+    mockFetchRating.mockResolvedValue(heat);
+
+    const response = get('949');
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect((await response).json()).resolves.toEqual(heat);
   });
 
   it.each(['0949', '12345678901', 'abc', '-1', ''])('rejects the ID %j', async (id) => {

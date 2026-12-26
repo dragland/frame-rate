@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { searchMovies, Movie, getMovieDetails, formatRuntime } from '@/lib/tmdb';
 import { getLetterboxdRating, getLetterboxdWatchlist, filmSlugFromUrl } from '@/lib/letterboxd';
 import { createSession, joinSession, updateMovies, leaveSession, debounce, DebouncedFunction } from '@/lib/session';
-import { Session } from '@/lib/types';
+import { Session, SessionResponse } from '@/lib/types';
 import { canStartVoting, startVoting } from '@/lib/voting';
 import VotingModal from './VotingModal';
 import ProfilePicture from './ProfilePicture';
@@ -39,6 +39,7 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
       : []
   );
   const [isLoading, setIsLoading] = useState(false);
+  const [isSearching, setIsSearching] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [expandedDescriptions, setExpandedDescriptions] = useState<Set<number>>(new Set());
   const [justCopied, setJustCopied] = useState(false);
@@ -65,47 +66,36 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
     debouncedUpdateSessionRef.current?.(movies);
   };
 
-  const handleStartMovieNight = async (e: React.FormEvent) => {
+  const enterSession = async (request: Promise<SessionResponse>, failureMessage: string) => {
+    setIsLoading(true);
+    setSessionError('');
+
+    try {
+      const response = await request;
+      if (response.success && response.session) {
+        localStorage.setItem('frameRateUsername', username.trim());
+        router.push(`/${response.session.code}`);
+        return;
+      }
+      setSessionError(response.error || failureMessage);
+    } catch (error) {
+      setSessionError(failureMessage);
+    }
+
+    setIsLoading(false);
+  };
+
+  const handleStartMovieNight = (e: React.FormEvent) => {
     e.preventDefault();
     if (username.trim()) {
-      setIsLoading(true);
-      setSessionError('');
-      
-      try {
-        const response = await createSession(username.trim());
-        if (response.success && response.session) {
-          localStorage.setItem('frameRateUsername', username.trim());
-          router.push(`/${response.session.code}`);
-          return;
-        }
-        setSessionError(response.error || 'Failed to create session');
-      } catch (error) {
-        setSessionError('Failed to create session');
-      }
-      
-      setIsLoading(false);
+      enterSession(createSession(username.trim()), 'Failed to create session');
     }
   };
 
-  const handleJoinWatchParty = async (e: React.FormEvent) => {
+  const handleJoinWatchParty = (e: React.FormEvent) => {
     e.preventDefault();
     if (username.trim() && joinCode.trim()) {
-      setIsLoading(true);
-      setSessionError('');
-      
-      try {
-        const response = await joinSession(joinCode.trim().toUpperCase(), username.trim());
-        if (response.success && response.session) {
-          localStorage.setItem('frameRateUsername', username.trim());
-          router.push(`/${response.session.code}`);
-          return;
-        }
-        setSessionError(response.error || 'Failed to join session');
-      } catch (error) {
-        setSessionError('Failed to join session');
-      }
-      
-      setIsLoading(false);
+      enterSession(joinSession(joinCode.trim().toUpperCase(), username.trim()), 'Failed to join session');
     }
   };
 
@@ -119,35 +109,34 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
     }
   };
 
-  const loadMovieExtras = async ({ id }: Movie) => {
-    const [letterboxdRating, details] = await Promise.all([
-      getLetterboxdRating(id),
-      getMovieDetails(id)
-    ]);
-    const addExtras = (movies: Movie[]) => movies.map(movie => movie.id === id
-      ? { ...movie, letterboxdRating, runtime: details?.runtime, director: details?.director }
-      : movie
-    );
+  const addMovieExtras = (id: number, extras: Partial<Movie>) => {
+    const addExtras = (movies: Movie[]) => movies.map(movie => movie.id === id ? { ...movie, ...extras } : movie);
 
     setSearchResults(addExtras);
 
-    const hasExtras = letterboxdRating || details?.runtime;
-    const isNominatedWithout = myMoviesRef.current.some(
-      movie => movie.id === id && !movie.letterboxdRating && !movie.runtime
-    );
-    if (hasExtras && isNominatedWithout && !isVotingLockedRef.current) {
+    const isNominationIncomplete = myMoviesRef.current.some(movie => movie.id === id && (
+      (extras.letterboxdRating && !movie.letterboxdRating) || (extras.runtime && !movie.runtime)
+    ));
+    if (isNominationIncomplete && !isVotingLockedRef.current) {
       editMyMovies(addExtras(myMoviesRef.current));
     }
   };
 
-  const handleSearch = async (query: string) => {
-    searchAbortRef.current.abort();
+  const loadMovieExtras = ({ id }: Movie) => {
+    getLetterboxdRating(id).then(letterboxdRating => {
+      if (letterboxdRating) addMovieExtras(id, { letterboxdRating });
+    });
+    getMovieDetails(id).then(details => {
+      if (details) addMovieExtras(id, { runtime: details.runtime, director: details.director });
+    });
+  };
+
+  const handleSearch = useEffectEvent(async (query: string) => {
     searchAbortRef.current = new AbortController();
     const { signal } = searchAbortRef.current;
-    setIsLoadingMore(false);
 
     if (!query.trim()) {
-      setIsLoading(false);
+      setIsSearching(false);
       setSearchResults([]);
       setCachedRawResults([]);
       setCurrentPage(1);
@@ -156,33 +145,31 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
       return;
     }
 
-    setIsLoading(true);
+    setIsSearching(true);
     setCachedRawResults([]);
     setCurrentPage(1);
 
     try {
       const results = await searchMovies(query, 1, signal);
-      // Cache all raw results from this page
       setCachedRawResults(results.results);
       setTotalPages(results.total_pages);
 
       const firstMovies = results.results.slice(0, 5);
-      setSearchResults(firstMovies);
+      setSearchResults(shown => firstMovies.map(movie => shown.find(({ id }) => id === movie.id) ?? movie));
       firstMovies.forEach(loadMovieExtras);
-
-      // Check if there are more results available (either in cache or more pages)
       setHasMoreResults(results.results.length > 5 || results.total_pages > 1);
     } catch (error) {
       if (signal.aborted) return;
       setSearchResults([]);
       setCachedRawResults([]);
+      setHasMoreResults(false);
     }
-    setIsLoading(false);
-  };
+    setIsSearching(false);
+  });
 
   const loadMoreResults = async () => {
     const { signal } = searchAbortRef.current;
-    if (!searchQuery.trim() || isLoadingMore || signal.aborted) return;
+    if (isSearching || isLoadingMore || signal.aborted) return;
 
     setIsLoadingMore(true);
     const currentlyShown = searchResults.length;
@@ -190,7 +177,6 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
     try {
       let rawResults = [...cachedRawResults];
 
-      // If we need more results than we have cached, fetch the next page
       if (currentlyShown + 5 > rawResults.length && currentPage < totalPages) {
         const nextPage = currentPage + 1;
         const results = await searchMovies(searchQuery, nextPage, signal);
@@ -199,21 +185,18 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
         setCurrentPage(nextPage);
       }
 
-      // Get the next 5 movies we haven't shown yet
       const nextMovies = rawResults.slice(currentlyShown, currentlyShown + 5);
 
       if (nextMovies.length > 0) {
         setSearchResults(prev => [...prev, ...nextMovies]);
         nextMovies.forEach(loadMovieExtras);
 
-        // Check if there are more results (in cache or more pages to fetch)
         const newTotal = currentlyShown + nextMovies.length;
         setHasMoreResults(rawResults.length > newTotal || currentPage < totalPages);
       } else {
         setHasMoreResults(false);
       }
     } catch (error) {
-      if (signal.aborted) return;
     }
 
     setIsLoadingMore(false);
@@ -238,9 +221,6 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
       }
     }
   }, [activeSessionCode, username]);
-
-  // The debounced saver owns a timer, so an effect owns its lifecycle:
-  // recreated when the save callback changes, cancelled on cleanup
 
   useEffect(() => {
     const debounced = debounce(saveMoviesToSession, 1000);
@@ -352,11 +332,9 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
     router.push('/');
   };
 
-  const onSearchQueryChange = useEffectEvent(handleSearch);
-
   useEffect(() => {
     const timeoutId = setTimeout(() => {
-      onSearchQueryChange(searchQuery);
+      handleSearch(searchQuery);
     }, 300);
     return () => {
       clearTimeout(timeoutId);
@@ -482,6 +460,7 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
       setJoinCode(current => current === joinParam ? '' : current);
       setIsFromJoinUrl(false);
       setJoinNotice('');
+      setSessionError('');
     };
   }, [searchParams]);
 
@@ -492,6 +471,7 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
           <div className="text-center mb-4 sm:mb-8">
             <Link
               href="/"
+              onClick={() => setSessionError('')}
               className="text-3xl sm:text-4xl font-bold text-white hover:text-gray-300 transition-colors"
             >
               🎞️ Frame Rate
@@ -678,14 +658,14 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
             </div>
           )}
 
-          {isLoading && (
+          {(isLoading || isSearching) && (
             <div className="text-center py-8">
               <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mx-auto"></div>
             </div>
           )}
 
           <BackgroundInstructions 
-            isVisible={!searchQuery.trim() && searchResults.length === 0 && !isLoading}
+            isVisible={!searchQuery.trim() && searchResults.length === 0 && !isLoading && !isSearching}
             sessionCode={sessionCode}
             onCopySessionCode={copySessionCode}
             justCopied={justCopied}
@@ -710,7 +690,7 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
               <div className="movie-card flex items-center justify-center">
                 <button
                   onClick={loadMoreResults}
-                  disabled={isLoadingMore}
+                  disabled={isSearching || isLoadingMore}
                   className="w-full h-full flex flex-col items-center justify-center space-y-4 text-gray-400 hover:text-white hover:bg-gray-800 transition-colors border-2 border-dashed border-gray-600 hover:border-gray-500 rounded-lg min-h-[400px]"
                 >
                   {isLoadingMore ? (
