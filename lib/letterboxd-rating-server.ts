@@ -1,3 +1,5 @@
+import { forgetLetterboxdSlugs, getLetterboxdSlugs } from './wikidata-server';
+
 export interface LetterboxdRatingData {
   rating: number;
   ratingText: string;
@@ -173,22 +175,69 @@ export async function fetchLetterboxdHtml(path: string): Promise<LetterboxdFetch
   return fetchProxiedLetterboxdHtml(path);
 }
 
+/**
+ * The TMDB movie ID a film page declares for itself. Null for TV entries,
+ * whose IDs are a separate TMDB namespace that can collide with movie IDs.
+ */
+export function extractTmdbMovieId(html: string): string | null {
+  const tag = html.match(/<body\b[^>]*>/i)?.[0];
+  if (!tag || !/\bdata-tmdb-type=["']movie["']/i.test(tag)) {
+    return null;
+  }
+  return tag.match(/\bdata-tmdb-id=["'](\d+)["']/i)?.[1] ?? null;
+}
+
+/**
+ * TMDB ID → Wikidata → Letterboxd film page. Letterboxd's own /tmdb/<id>/
+ * redirect sits behind a Cloudflare challenge; film pages don't. A rating is
+ * only returned from a page that declares the requested TMDB ID.
+ */
 export async function fetchLetterboxdRating(tmdbId: string): Promise<LetterboxdRatingData | null> {
-  const htmlResult = await fetchLetterboxdHtml(`/tmdb/${tmdbId}/`);
+  const slugs = await getLetterboxdSlugs(tmdbId);
 
-  if (!htmlResult || htmlResult === 'not-found') {
+  if (!slugs || slugs.length === 0) {
     return null;
   }
 
-  const rating = extractLetterboxdRating(htmlResult.html);
+  let blocked = false;
 
-  if (!rating) {
-    return null;
+  for (const slug of slugs) {
+    const page = await fetchLetterboxdHtml(`/film/${slug}/`);
+
+    if (page === null) {
+      console.warn(`Letterboxd blocked or unreachable for /film/${slug}/ (TMDB ${tmdbId})`);
+      blocked = true;
+      continue;
+    }
+
+    if (page === 'not-found') {
+      console.warn(`Letterboxd has no page at /film/${slug}/ (TMDB ${tmdbId})`);
+      continue;
+    }
+
+    const pageTmdbId = extractTmdbMovieId(page.html);
+    if (pageTmdbId !== tmdbId) {
+      console.warn(`Letterboxd /film/${slug}/ declares TMDB movie ${pageTmdbId ?? 'none'}, expected ${tmdbId}`);
+      continue;
+    }
+
+    const rating = extractLetterboxdRating(page.html);
+    if (!rating) {
+      // Right film, but too few ratings for Letterboxd to publish an average
+      return null;
+    }
+
+    return {
+      ...rating,
+      filmUrl: extractLetterboxdFilmUrl(page.html, page.url),
+      tmdbId: Number.parseInt(tmdbId, 10),
+    };
   }
 
-  return {
-    ...rating,
-    filmUrl: extractLetterboxdFilmUrl(htmlResult.html, htmlResult.url),
-    tmdbId: Number.parseInt(tmdbId, 10),
-  };
+  // Every slug led somewhere wrong, so ask Wikidata again next time. A block
+  // says nothing about the mapping, so keep it.
+  if (!blocked) {
+    await forgetLetterboxdSlugs(tmdbId);
+  }
+  return null;
 }
