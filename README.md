@@ -52,6 +52,7 @@ Movie night voting app with group session ranked choice
    ```
    TMDB_API_KEY=your_key_here
    REDIS_URL=your_render_redis_url
+   JINA_API_KEY=your_key_here     # Optional: higher rate limit for the Letterboxd fallback
    ```
 
 Deploy: `npm ci && npm run build && npm start`

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useEffectEvent, useMemo, useRef, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { searchMovies, Movie, getMovieDetails, formatRuntime } from '@/lib/tmdb';
 import { getLetterboxdRating, getLetterboxdWatchlist, filmSlugFromUrl } from '@/lib/letterboxd';
@@ -26,7 +26,7 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
   const [joinCode, setJoinCode] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<Movie[]>([]);
-  const [cachedRawResults, setCachedRawResults] = useState<Movie[]>([]); // Raw TMDB results before enhancement
+  const [cachedRawResults, setCachedRawResults] = useState<Movie[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(0);
   const [hasMoreResults, setHasMoreResults] = useState(false);
@@ -45,13 +45,22 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
   const [showVotingModal, setShowVotingModal] = useState(false);
   const myMoviesRef = useRef(myMovies);
   const hasPendingMovieSaveRef = useRef(false);
+  const isVotingLockedRef = useRef(false);
+  const debouncedUpdateSessionRef = useRef<DebouncedFunction<(movies: Movie[]) => void> | null>(null);
   // username → their Letterboxd watchlist film slugs
   const [watchlists, setWatchlists] = useState<Record<string, string[]>>({});
   const requestedWatchlistsRef = useRef<Set<string>>(new Set());
 
-  useEffect(() => {
-    myMoviesRef.current = myMovies;
-  }, [myMovies]);
+  const replaceMyMovies = (movies: Movie[]) => {
+    myMoviesRef.current = movies;
+    setMyMovies(movies);
+  };
+
+  const editMyMovies = (movies: Movie[]) => {
+    hasPendingMovieSaveRef.current = true;
+    replaceMyMovies(movies);
+    debouncedUpdateSessionRef.current?.(movies);
+  };
 
   const handleStartMovieNight = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,6 +116,27 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
     }
   };
 
+  const loadMovieExtras = async ({ id }: Movie) => {
+    const [letterboxdRating, details] = await Promise.all([
+      getLetterboxdRating(id),
+      getMovieDetails(id)
+    ]);
+    const addExtras = (movies: Movie[]) => movies.map(movie => movie.id === id
+      ? { ...movie, letterboxdRating, runtime: details?.runtime, director: details?.director }
+      : movie
+    );
+
+    setSearchResults(addExtras);
+
+    const hasExtras = letterboxdRating || details?.runtime;
+    const isNominatedWithout = myMoviesRef.current.some(
+      movie => movie.id === id && !movie.letterboxdRating && !movie.runtime
+    );
+    if (hasExtras && isNominatedWithout && !isVotingLockedRef.current) {
+      editMyMovies(addExtras(myMoviesRef.current));
+    }
+  };
+
   const handleSearch = async (query: string) => {
     if (!query.trim()) {
       setSearchResults([]);
@@ -127,22 +157,9 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
       setCachedRawResults(results.results);
       setTotalPages(results.total_pages);
 
-      // Enhance only the first 5 for display
-      const moviesWithEnhancedData = await Promise.all(
-        results.results.slice(0, 5).map(async (movie) => {
-          const [letterboxdRating, movieDetails] = await Promise.all([
-            getLetterboxdRating(movie.id),
-            getMovieDetails(movie.id)
-          ]);
-          return {
-            ...movie,
-            letterboxdRating,
-            runtime: movieDetails?.runtime,
-            director: movieDetails?.director
-          };
-        })
-      );
-      setSearchResults(moviesWithEnhancedData);
+      const firstMovies = results.results.slice(0, 5);
+      setSearchResults(firstMovies);
+      firstMovies.forEach(loadMovieExtras);
 
       // Check if there are more results available (either in cache or more pages)
       setHasMoreResults(results.results.length > 5 || results.total_pages > 1);
@@ -175,26 +192,11 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
       const nextMovies = rawResults.slice(currentlyShown, currentlyShown + 5);
 
       if (nextMovies.length > 0) {
-        // Enhance only these new movies
-        const moviesWithEnhancedData = await Promise.all(
-          nextMovies.map(async (movie) => {
-            const [letterboxdRating, movieDetails] = await Promise.all([
-              getLetterboxdRating(movie.id),
-              getMovieDetails(movie.id)
-            ]);
-            return {
-              ...movie,
-              letterboxdRating,
-              runtime: movieDetails?.runtime,
-              director: movieDetails?.director
-            };
-          })
-        );
-
-        setSearchResults(prev => [...prev, ...moviesWithEnhancedData]);
+        setSearchResults(prev => [...prev, ...nextMovies]);
+        nextMovies.forEach(loadMovieExtras);
 
         // Check if there are more results (in cache or more pages to fetch)
-        const newTotal = currentlyShown + moviesWithEnhancedData.length;
+        const newTotal = currentlyShown + nextMovies.length;
         setHasMoreResults(rawResults.length > newTotal || currentPage < totalPages);
       } else {
         setHasMoreResults(false);
@@ -228,7 +230,6 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
 
   // The debounced saver owns a timer, so an effect owns its lifecycle:
   // recreated when the save callback changes, cancelled on cleanup
-  const debouncedUpdateSessionRef = useRef<DebouncedFunction<(movies: Movie[]) => void> | null>(null);
 
   useEffect(() => {
     const debounced = debounce(saveMoviesToSession, 1000);
@@ -284,36 +285,31 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
     ? (sessionData.votingPhase === 'ranking' ? canStartSessionVoting : true)
     : false;
   const isVotingLocked = sessionData ? sessionData.votingPhase !== 'ranking' : false;
+  useEffect(() => {
+    isVotingLockedRef.current = isVotingLocked;
+  }, [isVotingLocked]);
 
   const addToMyList = (movie: Movie) => {
     if (isVotingLocked) return;
 
-    if (!myMovies.find(m => m.id === movie.id)) {
-      const updatedMovies = [...myMovies, movie];
-      hasPendingMovieSaveRef.current = sessionData !== null;
-      setMyMovies(updatedMovies);
-      debouncedUpdateSessionRef.current?.(updatedMovies);
+    if (!myMoviesRef.current.some(m => m.id === movie.id)) {
+      editMyMovies([...myMoviesRef.current, movie]);
     }
   };
 
   const removeFromMyList = (movieId: number) => {
     if (isVotingLocked) return;
 
-    const updatedMovies = myMovies.filter(m => m.id !== movieId);
-    hasPendingMovieSaveRef.current = sessionData !== null;
-    setMyMovies(updatedMovies);
-    debouncedUpdateSessionRef.current?.(updatedMovies);
+    editMyMovies(myMoviesRef.current.filter(m => m.id !== movieId));
   };
 
   const moveMovie = (fromIndex: number, toIndex: number) => {
     if (isVotingLocked) return;
 
-    const updatedMovies = [...myMovies];
+    const updatedMovies = [...myMoviesRef.current];
     const [removed] = updatedMovies.splice(fromIndex, 1);
     updatedMovies.splice(toIndex, 0, removed);
-    hasPendingMovieSaveRef.current = sessionData !== null;
-    setMyMovies(updatedMovies);
-    debouncedUpdateSessionRef.current?.(updatedMovies);
+    editMyMovies(updatedMovies);
   };
 
   const isInMyList = (movieId: number) => {
@@ -345,9 +341,11 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
     window.location.href = '/';
   };
 
+  const onSearchQueryChange = useEffectEvent(handleSearch);
+
   useEffect(() => {
     const timeoutId = setTimeout(() => {
-      handleSearch(searchQuery);
+      onSearchQueryChange(searchQuery);
     }, 300);
     return () => clearTimeout(timeoutId);
   }, [searchQuery]);
@@ -370,7 +368,7 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
           !hasPendingMovieSaveRef.current &&
           JSON.stringify(myParticipant.movies) !== JSON.stringify(myMoviesRef.current)
         ) {
-          setMyMovies(myParticipant.movies);
+          replaceMyMovies(myParticipant.movies);
         }
       } catch {
         // Ignore parse errors (e.g., heartbeat comments)

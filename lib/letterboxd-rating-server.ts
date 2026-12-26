@@ -66,22 +66,12 @@ export function extractLetterboxdRating(html: string): Pick<LetterboxdRatingData
   return null;
 }
 
+/**
+ * The film's current URL. Wikidata can hold an old slug that Letterboxd
+ * redirects, but watchlists list the current one.
+ */
 export function extractLetterboxdFilmUrl(html: string, fallbackUrl: string): string {
-  const urlMatch = html.match(/<link\s+rel=["']canonical["']\s+href=["']([^"']+)["'][^>]*>/i)
-    ?? html.match(/<meta\s+property=["']og:url["']\s+content=["']([^"']+)["'][^>]*>/i)
-    ?? html.match(/<meta\s+content=["']([^"']+)["']\s+property=["']og:url["'][^>]*>/i);
-
-  if (!urlMatch?.[1]) {
-    return fallbackUrl;
-  }
-
-  const filmUrl = decodeHtmlEntities(urlMatch[1]).trim();
-
-  if (filmUrl.startsWith('/')) {
-    return `${LETTERBOXD_BASE_URL}${filmUrl}`;
-  }
-
-  return filmUrl;
+  return html.match(/<meta\s+property="og:url"\s+content="(https:\/\/letterboxd\.com\/film\/[^"/]+\/?)"/i)?.[1] ?? fallbackUrl;
 }
 
 export type LetterboxdPage = { html: string; url: string };
@@ -175,10 +165,7 @@ export async function fetchLetterboxdHtml(path: string): Promise<LetterboxdFetch
   return fetchProxiedLetterboxdHtml(path);
 }
 
-/**
- * The TMDB movie ID a film page declares for itself. Null for TV entries,
- * whose IDs are a separate TMDB namespace that can collide with movie IDs.
- */
+/** Null for TV entries, because TMDB reuses the same numbers for movies and TV. */
 export function extractTmdbMovieId(html: string): string | null {
   const tag = html.match(/<body\b[^>]*>/i)?.[0];
   if (!tag || !/\bdata-tmdb-type=["']movie["']/i.test(tag)) {
@@ -188,11 +175,11 @@ export function extractTmdbMovieId(html: string): string | null {
 }
 
 /**
- * TMDB ID → Wikidata → Letterboxd film page. Letterboxd's own /tmdb/<id>/
- * redirect sits behind a Cloudflare challenge; film pages don't. A rating is
- * only returned from a page that declares the requested TMDB ID.
+ * Finds the film page through Wikidata because Cloudflare blocks Letterboxd's
+ * /tmdb/<id>/ redirect. Returns 'unrated' (cacheable) when the right page shows
+ * no average, and null (not cacheable) when it found no page for this ID.
  */
-export async function fetchLetterboxdRating(tmdbId: string): Promise<LetterboxdRatingData | null> {
+export async function fetchLetterboxdRating(tmdbId: string): Promise<LetterboxdRatingData | 'unrated' | null> {
   const slugs = await getLetterboxdSlugs(tmdbId);
 
   if (!slugs || slugs.length === 0) {
@@ -207,7 +194,7 @@ export async function fetchLetterboxdRating(tmdbId: string): Promise<LetterboxdR
       continue;
     }
 
-    // Not a film page at all: says nothing about the mapping, so keep it
+    // A block or challenge page doesn't prove the slug wrong
     if (page === null || !page.html.includes('data-tmdb-type=')) {
       console.warn(`Letterboxd blocked or unreadable at /film/${slug}/ (TMDB ${tmdbId})`);
       return null;
@@ -219,9 +206,12 @@ export async function fetchLetterboxdRating(tmdbId: string): Promise<LetterboxdR
       continue;
     }
 
-    // Null when the page shows no average (e.g. too few ratings)
     const rating = extractLetterboxdRating(page.html);
-    return rating && {
+    if (!rating) {
+      return 'unrated';
+    }
+
+    return {
       ...rating,
       filmUrl: extractLetterboxdFilmUrl(page.html, page.url),
       tmdbId: Number.parseInt(tmdbId, 10),

@@ -25,7 +25,6 @@ const CHALLENGE = '<title>Just a moment...</title>';
 const JINA = 'https://r.jina.ai/';
 const film = (slug: string) => `https://letterboxd.com/film/${slug}/`;
 
-/** Fake network: Wikidata answers with `slugs`, everything else from `pages` (missing = 404). */
 const stubNetwork = (slugs: string[] | 'down', pages: Record<string, string> = {}) => {
   const requested: string[] = [];
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -87,20 +86,19 @@ describe('letterboxd-rating-server', () => {
   });
 
   describe('extractLetterboxdFilmUrl', () => {
-    it('extracts the canonical film URL', () => {
-      const html = '<link rel="canonical" href="https://letterboxd.com/film/fight-club/">';
+    const fallback = 'https://letterboxd.com/film/requested/';
 
-      expect(extractLetterboxdFilmUrl(html, 'https://letterboxd.com/tmdb/550/')).toBe('https://letterboxd.com/film/fight-club/');
+    it.each([
+      ['https://letterboxd.com/film/fight-club/', 'https://letterboxd.com/film/fight-club/'],
+      ['https://evil.example/film/fight-club/', fallback],
+      ['https://letterboxd.com.evil.example/film/x/', fallback],
+      ['javascript:alert(1)', fallback],
+    ])('maps og:url %s to %s', (ogUrl, expected) => {
+      expect(extractLetterboxdFilmUrl(`<meta property="og:url" content="${ogUrl}">`, fallback)).toBe(expected);
     });
 
-    it('normalizes relative canonical URLs', () => {
-      const html = '<link rel="canonical" href="/film/fight-club/">';
-
-      expect(extractLetterboxdFilmUrl(html, 'https://letterboxd.com/tmdb/550/')).toBe('https://letterboxd.com/film/fight-club/');
-    });
-
-    it('uses the fallback URL when no canonical URL exists', () => {
-      expect(extractLetterboxdFilmUrl('<html></html>', 'https://letterboxd.com/tmdb/550/')).toBe('https://letterboxd.com/tmdb/550/');
+    it('uses the fallback when the page declares no URL', () => {
+      expect(extractLetterboxdFilmUrl('<html></html>', fallback)).toBe(fallback);
     });
   });
 
@@ -189,10 +187,10 @@ describe('letterboxd-rating-server', () => {
       await expect(fetchLetterboxdRating('949')).resolves.toMatchObject({ rating: 4.33 });
     });
 
-    it('returns no rating when the right film has no average yet', async () => {
+    it('reports the right film without an average as unrated', async () => {
       stubNetwork(['unreleased'], { [film('unreleased')]: filmPage(949, 'unreleased') });
 
-      await expect(fetchLetterboxdRating('949')).resolves.toBeNull();
+      await expect(fetchLetterboxdRating('949')).resolves.toBe('unrated');
     });
   });
 });

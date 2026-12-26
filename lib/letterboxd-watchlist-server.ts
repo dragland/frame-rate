@@ -9,7 +9,7 @@
  * negatives ("that film IS on my watchlist"), which read as bugs.
  */
 
-import getRedisClient from './redis';
+import { readCache, writeCache } from './cache';
 import { CACHE_CONFIG } from './constants';
 import { fetchLetterboxdHtml } from './letterboxd-rating-server';
 
@@ -102,24 +102,18 @@ export async function fetchLetterboxdWatchlist(username: string): Promise<Letter
 
 async function walkWatchlist(cleanUsername: string): Promise<LetterboxdWatchlist> {
   const empty: LetterboxdWatchlist = { username: cleanUsername, slugs: [] };
-  const redis = getRedisClient();
   // v2: v1 could cache partial (truncated/blocked-mid-walk) watchlists
   const cacheKey = `letterboxd:watchlist:v2:${cleanUsername}`;
 
   const cacheAndReturn = async (watchlist: LetterboxdWatchlist): Promise<LetterboxdWatchlist> => {
-    try {
-      await redis.setex(cacheKey, CACHE_CONFIG.TTL, JSON.stringify(watchlist));
-    } catch (error) {
-      // A failed cache write shouldn't discard a successfully assembled walk
-      console.warn('Letterboxd watchlist cache write failed:', error);
-    }
+    await writeCache(cacheKey, CACHE_CONFIG.TTL, watchlist);
     return watchlist;
   };
 
   try {
-    const cached = await redis.get(cacheKey);
+    const cached = await readCache<LetterboxdWatchlist>(cacheKey);
     if (cached) {
-      return JSON.parse(cached);
+      return cached;
     }
 
     const startedAt = Date.now();

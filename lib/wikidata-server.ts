@@ -1,12 +1,12 @@
-import getRedisClient from './redis';
+import { readCache, writeCache } from './cache';
 import { API_CONFIG, CACHE_CONFIG } from './constants';
 
-// Volunteer-edited values that end up in a URL path. Letterboxd slugs are
-// mostly kebab-case, but `sx_tape` and `film:358698` are real ones.
+// Anyone can edit these values, and they go into a URL path. `sx_tape` and
+// `film:358698` are real Letterboxd slugs.
 const SLUG_PATTERN = /^[a-z0-9_:-]+$/i;
 
-// No film has more than 5 today; a vandalised entry shouldn't cost us hundreds
-// of Letterboxd requests.
+// No film has more. Without a cap, one vandalised entry could cost hundreds of
+// Letterboxd requests.
 const MAX_SLUGS = 5;
 
 const slugCacheKey = (tmdbId: string) => `letterboxd:slugs:${tmdbId}`;
@@ -23,7 +23,7 @@ async function queryWikidata(tmdbId: string): Promise<string[] | null> {
     const response = await fetch(`${API_CONFIG.WIKIDATA_SPARQL_URL}?query=${encodeURIComponent(query)}`, {
       headers: {
         'Accept': 'application/sparql-results+json',
-        // Wikimedia rejects requests without a descriptive User-Agent
+        // Wikimedia blocks requests without a descriptive User-Agent
         'User-Agent': 'film-rating-lookup/1.0',
       },
       signal: AbortSignal.timeout(5_000),
@@ -46,16 +46,13 @@ async function queryWikidata(tmdbId: string): Promise<string[] | null> {
 }
 
 /**
- * Letterboxd slugs Wikidata lists for a TMDB movie. Usually one, but a few
- * hundred films have several, so callers must check the page's own TMDB ID.
- * Empty = no link exists (cached briefly); null = Wikidata didn't answer
- * (never cached).
+ * Slugs can be wrong or multiple, so callers must check the page's own TMDB ID.
+ * Returns an empty list when Wikidata has no link, and null when it didn't answer.
  */
 export async function getLetterboxdSlugs(tmdbId: string): Promise<string[] | null> {
-  const redis = getRedisClient();
-  const cached = await redis.get(slugCacheKey(tmdbId));
+  const cached = await readCache<string[]>(slugCacheKey(tmdbId));
   if (cached) {
-    return JSON.parse(cached);
+    return cached;
   }
 
   const slugs = await queryWikidata(tmdbId);
@@ -67,15 +64,15 @@ export async function getLetterboxdSlugs(tmdbId: string): Promise<string[] | nul
     console.info(`No usable Letterboxd link on Wikidata for TMDB ${tmdbId}`);
   }
 
-  await redis.setex(
+  await writeCache(
     slugCacheKey(tmdbId),
     slugs.length > 0 ? CACHE_CONFIG.SLUG_TTL : CACHE_CONFIG.SLUG_MISS_TTL,
-    JSON.stringify(slugs)
+    slugs
   );
   return slugs;
 }
 
 /** Treat a film as unlinked until the short miss TTL expires. */
 export async function rejectLetterboxdSlugs(tmdbId: string): Promise<void> {
-  await getRedisClient().setex(slugCacheKey(tmdbId), CACHE_CONFIG.SLUG_MISS_TTL, '[]');
+  await writeCache(slugCacheKey(tmdbId), CACHE_CONFIG.SLUG_MISS_TTL, []);
 }
