@@ -32,8 +32,8 @@ export const formatRuntime = (minutes: number | undefined): string | null => {
   return `${minutes}m`;
 };
 
-export const searchMovies = async (query: string, page = 1): Promise<SearchResponse> => {
-  const response = await fetch(`/api/search?q=${encodeURIComponent(query)}&page=${page}`);
+export const searchMovies = async (query: string, page = 1, signal?: AbortSignal): Promise<SearchResponse> => {
+  const response = await fetch(`/api/search?q=${encodeURIComponent(query)}&page=${page}`, { signal });
   if (!response.ok) {
     throw new Error('Search request failed');
   }

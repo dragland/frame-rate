@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useEffectEvent, useMemo, useRef, Suspense } from 'react';
-import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { searchMovies, Movie, getMovieDetails, formatRuntime } from '@/lib/tmdb';
 import { getLetterboxdRating, getLetterboxdWatchlist, filmSlugFromUrl } from '@/lib/letterboxd';
 import { createSession, joinSession, updateMovies, leaveSession, debounce, DebouncedFunction } from '@/lib/session';
@@ -20,6 +21,7 @@ interface HomeProps {
 }
 
 export default function Home({ initialSessionData, initialUsername, initialSessionCode }: HomeProps = {}) {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const [username, setUsername] = useState(initialUsername || '');
   const sessionCode = initialSessionCode || '';
@@ -46,6 +48,7 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
   const myMoviesRef = useRef(myMovies);
   const hasPendingMovieSaveRef = useRef(false);
   const isVotingLockedRef = useRef(false);
+  const searchAbortRef = useRef(new AbortController());
   const debouncedUpdateSessionRef = useRef<DebouncedFunction<(movies: Movie[]) => void> | null>(null);
   // username → their Letterboxd watchlist film slugs
   const [watchlists, setWatchlists] = useState<Record<string, string[]>>({});
@@ -72,10 +75,10 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
         const response = await createSession(username.trim());
         if (response.success && response.session) {
           localStorage.setItem('frameRateUsername', username.trim());
-          window.location.href = `/${response.session.code}`;
-        } else {
-          setSessionError(response.error || 'Failed to create session');
+          router.push(`/${response.session.code}`);
+          return;
         }
+        setSessionError(response.error || 'Failed to create session');
       } catch (error) {
         setSessionError('Failed to create session');
       }
@@ -94,10 +97,10 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
         const response = await joinSession(joinCode.trim().toUpperCase(), username.trim());
         if (response.success && response.session) {
           localStorage.setItem('frameRateUsername', username.trim());
-          window.location.href = `/${response.session.code}`;
-        } else {
-          setSessionError(response.error || 'Failed to join session');
+          router.push(`/${response.session.code}`);
+          return;
         }
+        setSessionError(response.error || 'Failed to join session');
       } catch (error) {
         setSessionError('Failed to join session');
       }
@@ -138,7 +141,13 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
   };
 
   const handleSearch = async (query: string) => {
+    searchAbortRef.current.abort();
+    searchAbortRef.current = new AbortController();
+    const { signal } = searchAbortRef.current;
+    setIsLoadingMore(false);
+
     if (!query.trim()) {
+      setIsLoading(false);
       setSearchResults([]);
       setCachedRawResults([]);
       setCurrentPage(1);
@@ -152,7 +161,7 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
     setCurrentPage(1);
 
     try {
-      const results = await searchMovies(query, 1);
+      const results = await searchMovies(query, 1, signal);
       // Cache all raw results from this page
       setCachedRawResults(results.results);
       setTotalPages(results.total_pages);
@@ -164,6 +173,7 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
       // Check if there are more results available (either in cache or more pages)
       setHasMoreResults(results.results.length > 5 || results.total_pages > 1);
     } catch (error) {
+      if (signal.aborted) return;
       setSearchResults([]);
       setCachedRawResults([]);
     }
@@ -171,7 +181,8 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
   };
 
   const loadMoreResults = async () => {
-    if (!searchQuery.trim() || isLoadingMore) return;
+    const { signal } = searchAbortRef.current;
+    if (!searchQuery.trim() || isLoadingMore || signal.aborted) return;
 
     setIsLoadingMore(true);
     const currentlyShown = searchResults.length;
@@ -182,7 +193,7 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
       // If we need more results than we have cached, fetch the next page
       if (currentlyShown + 5 > rawResults.length && currentPage < totalPages) {
         const nextPage = currentPage + 1;
-        const results = await searchMovies(searchQuery, nextPage);
+        const results = await searchMovies(searchQuery, nextPage, signal);
         rawResults = [...rawResults, ...results.results];
         setCachedRawResults(rawResults);
         setCurrentPage(nextPage);
@@ -202,7 +213,7 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
         setHasMoreResults(false);
       }
     } catch (error) {
-      // Silently fail
+      if (signal.aborted) return;
     }
 
     setIsLoadingMore(false);
@@ -338,7 +349,7 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
 
     // Keep the stored username: leaving is cheap and rejoining via the
     // session link should just work
-    window.location.href = '/';
+    router.push('/');
   };
 
   const onSearchQueryChange = useEffectEvent(handleSearch);
@@ -347,7 +358,10 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
     const timeoutId = setTimeout(() => {
       onSearchQueryChange(searchQuery);
     }, 300);
-    return () => clearTimeout(timeoutId);
+    return () => {
+      clearTimeout(timeoutId);
+      searchAbortRef.current.abort();
+    };
   }, [searchQuery]);
 
   // SSE: Real-time session updates via Redis pub/sub
@@ -438,27 +452,37 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
 
   useEffect(() => {
     const joinParam = searchParams.get('join');
-    if (joinParam && /^[A-Z]{4}$/.test(joinParam)) {
-      // Validate that the session exists before pre-filling
-      fetch(`/api/sessions/${joinParam}`)
-        .then(res => res.json())
-        .then(data => {
-          if (data.success) {
-            setJoinCode(joinParam);
-            setIsFromJoinUrl(true);
-            // Advisory only — the server is the authority on submit. New
-            // joins are rejected mid-vote, but existing players can rejoin.
-            if (data.session?.votingPhase && data.session.votingPhase !== 'ranking') {
-              setJoinNotice('Voting has already started — players who nominated before it started can rejoin.');
-            }
-          } else {
-            window.history.replaceState({}, '', '/');
+    if (!joinParam || !/^[A-Z]{4}$/.test(joinParam)) return;
+
+    const controller = new AbortController();
+
+    // Validate that the session exists before pre-filling
+    fetch(`/api/sessions/${joinParam}`, { signal: controller.signal })
+      .then(res => res.json())
+      .then(data => {
+        if (data.success) {
+          setJoinCode(joinParam);
+          setIsFromJoinUrl(true);
+          // Advisory only — the server is the authority on submit. New
+          // joins are rejected mid-vote, but existing players can rejoin.
+          if (data.session?.votingPhase && data.session.votingPhase !== 'ranking') {
+            setJoinNotice('Voting has already started — players who nominated before it started can rejoin.');
           }
-        })
-        .catch(() => {
+        } else {
           window.history.replaceState({}, '', '/');
-        });
-    }
+        }
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        window.history.replaceState({}, '', '/');
+      });
+
+    return () => {
+      controller.abort();
+      setJoinCode(current => current === joinParam ? '' : current);
+      setIsFromJoinUrl(false);
+      setJoinNotice('');
+    };
   }, [searchParams]);
 
   if (!initialSessionData) {
@@ -466,12 +490,12 @@ export default function Home({ initialSessionData, initialUsername, initialSessi
       <main className="h-screen h-dvh flex items-start sm:items-center justify-center p-4 sm:p-8 bg-gradient-to-br from-black to-gray-900 overflow-hidden overscroll-none">
         <div className="max-w-md w-full flex flex-col justify-start sm:justify-center pt-4 sm:pt-0 pb-4 sm:pb-0 min-h-0 max-h-full overflow-hidden">
           <div className="text-center mb-4 sm:mb-8">
-            <button
-              onClick={() => window.location.href = '/'}
+            <Link
+              href="/"
               className="text-3xl sm:text-4xl font-bold text-white hover:text-gray-300 transition-colors"
             >
               🎞️ Frame Rate
-            </button>
+            </Link>
           </div>
           
           <div className="space-y-3 sm:space-y-6 flex-shrink-0">

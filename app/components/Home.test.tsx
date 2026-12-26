@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import Home from './Home';
 import { Session } from '@/lib/types';
 
-vi.mock('next/navigation', () => ({ useSearchParams: () => new URLSearchParams() }));
+const nav = vi.hoisted(() => ({ params: new URLSearchParams(), router: { push: vi.fn() } }));
+vi.mock('next/navigation', () => ({ useRouter: () => nav.router, useSearchParams: () => nav.params }));
 
 const heat = { id: 949, title: 'Heat', overview: '', poster_path: null, release_date: '1995-12-15', vote_average: 8 };
 const rating = { rating: 4.33, ratingText: '4.33 out of 5', filmUrl: 'https://letterboxd.com/film/heat-1995/', tmdbId: 949 };
@@ -19,6 +20,7 @@ let savedMovies: Array<{ id: number; letterboxdRating?: unknown }>[];
 
 beforeEach(() => {
   savedMovies = [];
+  nav.params = new URLSearchParams();
   vi.stubGlobal('EventSource', class { addEventListener() {} close() {} });
   vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
     if (url.startsWith('/api/search')) return Promise.resolve(Response.json({ results: [heat], total_pages: 1 }));
@@ -70,4 +72,41 @@ it('leaves nominations alone once voting has started', async () => {
   await screen.findByText(/⭐ 4\.3/);
   await new Promise(resolve => setTimeout(resolve, 1200));
   expect(savedMovies).toEqual([]);
+});
+
+it('ignores a slow search once a newer one has started', async () => {
+  const answers: Record<string, () => void> = {};
+  const defaultFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((url, init) => {
+    const query = String(url).match(/^\/api\/search\?q=(\w+)/)?.[1];
+    if (!query) return defaultFetch(url, init);
+    return new Promise((resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      answers[query] = () => resolve(Response.json({ results: [{ ...heat, title: query }], total_pages: 1 }));
+    });
+  });
+  render(<Home initialSessionData={session} initialUsername="davy" initialSessionCode="ABCD" />);
+  const input = screen.getByLabelText('Search for movies');
+
+  fireEvent.change(input, { target: { value: 'older' } });
+  await waitFor(() => expect(answers.older).toBeDefined());
+  fireEvent.change(input, { target: { value: 'newer' } });
+  await waitFor(() => expect(answers.newer).toBeDefined());
+
+  await act(async () => answers.newer());
+  await act(async () => answers.older());
+  expect(screen.getByRole('heading', { name: 'newer' })).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'older' })).toBeNull();
+});
+
+it('offers to start a new night again after leaving a join link', async () => {
+  nav.params = new URLSearchParams('join=ABCD');
+  vi.mocked(fetch).mockImplementation(async () => Response.json({ success: true, session }));
+  const { rerender } = render(<Home />);
+  await waitFor(() => expect(screen.queryByText(/Start Movie Night/)).toBeNull());
+
+  nav.params = new URLSearchParams();
+  rerender(<Home />);
+  expect(await screen.findByText(/Start Movie Night/)).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>('Session code to join').value).toBe('');
 });
